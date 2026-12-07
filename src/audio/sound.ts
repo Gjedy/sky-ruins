@@ -205,4 +205,53 @@ export class SoundEngine {
     osc.start(now);
     osc.stop(now + 0.11);
   }
+
+  public playBhop(): void {
+    if (!this.ctx || !this.enabled) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(860, now + 0.075);
+    g.gain.setValueAtTime(0.07, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+    osc.connect(g).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.09);
+  }
+
+  public playCheckpoint(ahead: boolean): void {
+    if (!this.ctx || !this.enabled) return;
+    const now = this.ctx.currentTime;
+    const notes = ahead ? [587.33, 880.0] : [493.88, 659.25];
+    notes.forEach((freq, idx) => {
+      const osc = this.ctx!.createOscillator();
+      const g = this.ctx!.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.045);
+      g.gain.setValueAtTime(0.08, now + idx * 0.045);
+      g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.045 + 0.22);
+      osc.connect(g).connect(this.ctx!.destination);
+      osc.start(now + idx * 0.045);
+      osc.stop(now + idx * 0.045 + 0.24);
+    });
+  }
+
+  public playFinish(isRecord: boolean): void {
+    if (!this.ctx || !this.enabled) return;
+    const now = this.ctx.currentTime;
+    const notes = isRecord ? [523.25, 659.25, 783.99, 1046.5] : [440, 554.37, 659.25];
+    notes.forEach((freq, idx) => {
+      const osc = this.ctx!.createOscillator();
+      const g = this.ctx!.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.065);
+      g.gain.setValueAtTime(0.1, now + idx * 0.065);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + idx * 0.065 + 0.42);
+      osc.connect(g).connect(this.ctx!.destination);
+      osc.start(now + idx * 0.065);
+      osc.stop(now + idx * 0.065 + 0.45);
+    });
+  }
 }

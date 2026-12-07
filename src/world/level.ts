@@ -1,4 +1,182 @@
-import type { BoxDef, LevelData, PadDef, RampDef, RingDef, MaterialKind } from '../types';
+import type {
+  BoxDef,
+  CheckpointDef,
+  LevelData,
+  MaterialKind,
+  PadDef,
+  RampDef,
+  RingDef,
+} from '../types';
+
+export function createSpeedrunCourse(): LevelData {
+  const boxes: BoxDef[] = [];
+  const ramps: RampDef[] = [];
+  const pads: PadDef[] = [];
+  const rings: RingDef[] = [];
+  const checkpoints: CheckpointDef[] = [];
+
+  const addBox = (
+    x0: number,
+    x1: number,
+    y0: number,
+    y1: number,
+    z0: number,
+    z1: number,
+    mat: MaterialKind = 'marble',
+    wallRun = false,
+  ) => {
+    boxes.push({ x0, x1, y0, y1, z0, z1, mat, wallRun });
+  };
+
+  const addRamp = (
+    x0: number,
+    x1: number,
+    z0: number,
+    z1: number,
+    axis: 'z' | 'x',
+    yStart: number,
+    yEnd: number,
+    mat: MaterialKind = 'marble',
+  ) => {
+    ramps.push({ x0, x1, z0, z1, axis, yStart, yEnd, thickness: 1.5, mat });
+  };
+
+  const addPad = (
+    x: number,
+    y: number,
+    z: number,
+    rx: number,
+    rz: number,
+    boostY: number,
+    boostFwd = 0,
+    dirX = 0,
+    dirZ = 0,
+  ) => {
+    pads.push({ x, y, z, rx, rz, boostY, boostFwd, dirX, dirZ });
+    addBox(x - rx, x + rx, y - 0.08, y + 0.16, z - rz, z + rz, 'boost', false);
+  };
+
+  const addRing = (x: number, y: number, z: number, rotY = 0) => {
+    rings.push({ x, y, z, rotY, radius: 2.4, cooldown: 0, collectedOnce: false });
+  };
+
+  const addCheckpoint = (x: number, y: number, z: number, label: string, rotY = 0) => {
+    checkpoints.push({ x, y, z, rotY, radius: 5.4, label });
+  };
+
+  // --- СТАРТОВАЯ ПЛОЩАДКА (y = 0, z: +10..-18) ---
+  addBox(-6.5, 6.5, -2.6, 0, -18, 10, 'marble');
+  // Стартовые колонны
+  addBox(-6.2, -5.0, 0, 5.2, -2.5, -1.3, 'terracotta');
+  addBox(5.0, 6.2, 0, 5.2, -2.5, -1.3, 'terracotta');
+  addBox(-5.0, 5.0, 4.6, 5.4, -2.4, -1.4, 'marble');
+
+  // Низкие ворота подката на z = -11 (быстрый старт через Ctrl/C)
+  addBox(-5.4, -4.4, 0, 4.0, -11.5, -10.5, 'marble');
+  addBox(4.4, 5.4, 0, 4.0, -11.5, -10.5, 'marble');
+  addBox(-4.4, 4.4, 1.44, 2.25, -11.42, -10.58, 'terracotta');
+
+  // --- СЕКЦИЯ 1: СОЛНЕЧНЫЙ СПУСК (z: -18..-54, y: 0 → -10.5) ---
+  addRamp(-5.5, 5.5, -54, -18, 'z', -10.5, 0.0, 'marble');
+  addRamp(-1.7, 1.7, -53.5, -18.5, 'z', -10.44, 0.06, 'boost');
+  // Бортики спуска для читаемости
+  addBox(-6.2, -5.5, -11.5, 0.8, -54, -18, 'terracotta');
+  addBox(5.5, 6.2, -11.5, 0.8, -54, -18, 'terracotta');
+
+  // Площадка выката + Чекпоинт 1
+  addBox(-7, 7, -13.0, -10.5, -67, -54, 'marble');
+  addCheckpoint(0, -8.1, -61, 'Спуск');
+
+  // --- СЕКЦИЯ 2: КАНЬОН ПАРНЫХ СТЕН (z: -67..-124) ---
+  // Правая золотая стена (уход с рампы на скорости!)
+  addBox(5.2, 6.6, -12.0, -3.2, -93, -68, 'wallrun', true);
+  // Левая золотая стена
+  addBox(-6.6, -5.2, -11.2, -2.2, -119, -91, 'wallrun', true);
+  // Страховочные островки в центре для новичков (быстрая линия идёт по стенам)
+  addBox(-3.6, 3.6, -12.6, -10.5, -96, -88, 'marble');
+  addBox(-3.6, 3.6, -12.2, -10.0, -116, -109, 'marble');
+
+  // Кольца обновления рывка между стенами
+  addRing(0, -6.9, -92, 0);
+  addRing(2.0, -6.0, -117, 0);
+
+  // Площадка после каньона + Чекпоинт 2
+  addBox(-8, 8, -11.5, -8.5, -136, -121, 'marble');
+  addCheckpoint(0, -6.1, -127, 'Каньон');
+
+  // --- СЕКЦИЯ 3: ТРАМПЛИН И ТЕРРАСЫ ЗАЦЕПА / SUPERGLIDE (z: -136..-184) ---
+  addPad(0, -8.5, -133, 2.5, 2.3, 17.0, 14.5, 0, -1);
+  addRing(0, 1.8, -148, 0);
+
+  // Нижняя терраса (y = 0.5)
+  addBox(-7, 7, -1.8, 0.5, -168, -154, 'marble');
+  // Ступень 1 для зацепа / Superglide (y = 2.55, высота +2.05 м)
+  addBox(-6, 6, -1.8, 2.55, -175, -168, 'terracotta');
+  // Ступень 2 (y = 4.6, высота +2.05 м)
+  addBox(-6.5, 6.5, 0.5, 4.6, -185, -175, 'marble');
+  addCheckpoint(0, 6.9, -181, 'Террасы');
+
+  // --- СЕКЦИЯ 4: S-ВИРАЖ (Air-Strafe, направленный рывок и стены, z: -185..-256) ---
+  // Вылетный мост
+  addBox(-4.8, 4.8, 2.5, 4.6, -195, -185, 'marble');
+
+  // Правый остров + правая стена
+  addBox(4.0, 13.0, 2.6, 4.8, -215, -202, 'marble');
+  addBox(13.0, 14.4, 3.5, 12.2, -230, -204, 'wallrun', true);
+
+  // Бирюзовое кольцо для смены вектора влево (A + Shift!)
+  addRing(3.5, 7.2, -226, -0.35);
+
+  // Левый остров + левая стена + Чекпоинт 4
+  addBox(-12.5, -3.0, 3.2, 5.5, -244, -230, 'marble');
+  addBox(-13.9, -12.5, 4.2, 13.5, -260, -232, 'wallrun', true);
+  addCheckpoint(-7.5, 7.9, -236, 'Вираж');
+
+  // --- СЕКЦИЯ 5: ФИНАЛЬНЫЙ ПРЫЖОК В СОЛНЕЧНОЕ СВЯТИЛИЩЕ (z: -244..-296) ---
+  addPad(-7.5, 5.5, -241, 2.2, 2.2, 14.0, 15.5, 0.34, -0.94);
+  addRing(0, 10.6, -261, 0);
+
+  // Финишное святилище (y = 8.5, z: -270..-296)
+  addBox(-11, 11, 5.5, 8.5, -296, -270, 'marble');
+  // Монументальные финишные ворота на z = -282
+  addBox(-7.4, -6.0, 8.5, 17.5, -282.8, -281.2, 'terracotta');
+  addBox(6.0, 7.4, 8.5, 17.5, -282.8, -281.2, 'terracotta');
+  addBox(-7.4, 7.4, 17.5, 18.8, -282.8, -281.2, 'marble');
+  // Бирюзовая полоса финиша на полу
+  addBox(-6.0, 6.0, 8.5, 8.58, -283.2, -280.8, 'boost');
+
+  // --- ДАЛЬНИЕ ПАРЯЩИЕ РУИНЫ ДЛЯ ОЩУЩЕНИЯ СКОРОСТИ И МАСШТАБА ---
+  const skyline: [number, number, number, number, number, number][] = [
+    [-58, -42, -35, 36, -65, -48],
+    [44, 62, -38, 42, -80, -60],
+    [-64, -46, -30, 48, -155, -135],
+    [48, 66, -25, 54, -170, -150],
+    [-62, -44, -20, 62, -245, -225],
+    [52, 70, -18, 66, -255, -235],
+    [-28, -14, -30, 52, -328, -312],
+    [14, 28, -30, 56, -330, -314],
+    [-40, -24, 24, 30, -205, -190],
+    [28, 44, 28, 34, -125, -110],
+  ];
+  for (const s of skyline) {
+    addBox(s[0], s[1], s[2], s[3], s[4], s[5], 'distant', false);
+  }
+
+  return {
+    id: 'sunway-v1',
+    name: 'Путь Солнца',
+    mode: 'speedrun',
+    spawn: { x: 0, y: 0.05, z: 5, yaw: 0, pitch: -0.04 },
+    fallY: -26,
+    boxes,
+    ramps,
+    pads,
+    rings,
+    checkpoints,
+    finishGate: { x: 0, y: 8.5, z: -282, width: 13.0, height: 9.0 },
+    medals: { ace: 20.0, gold: 25.0, silver: 32.0, bronze: 42.0 },
+  };
+}
 
 export function createSkyRuinsLevel(): LevelData {
   const boxes: BoxDef[] = [];
@@ -170,10 +348,17 @@ export function createSkyRuinsLevel(): LevelData {
   }
 
   return {
+    id: 'sandbox-v1',
+    name: 'Свободный полигон',
+    mode: 'sandbox',
     spawn: { x: 0, y: 0.05, z: 6, yaw: 0, pitch: -0.04 },
+    fallY: -28,
     boxes,
     ramps,
     pads,
     rings,
+    checkpoints: [],
+    finishGate: null,
+    medals: null,
   };
 }

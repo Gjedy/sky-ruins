@@ -13,17 +13,29 @@
 
     <div class="toast" id="toast"></div>
 
+    <!-- Верхний таймер спидрана (только в режиме спидрана) -->
+    <div class="speedrun-hud" id="speedrun-hud">
+      <div class="timer-pill">
+        <span class="timer-val" id="sr-timer">00.00</span>
+        <span class="sep">·</span>
+        <span class="sr-cp" id="sr-cp">0 / 4</span>
+        <span class="sep">·</span>
+        <span class="sr-pb" id="sr-pb">Рекорд: —</span>
+      </div>
+      <div class="split-badge" id="sr-split"></div>
+    </div>
+
     <div class="top-bar">
       <div class="glass-pill">
         <span id="stat-fps">-- FPS</span>
         <span class="sep">·</span>
         <span id="stat-peak">Пик: 0 м/с</span>
-        <span class="sep">·</span>
-        <span id="stat-rings">Кольца: 0 / 9</span>
+        <span class="sep" id="sep-rings">·</span>
+        <span id="stat-rings">Кольца: 0 / 5</span>
       </div>
       <button class="icon-btn" id="btn-sound" type="button" title="Звук (M)">Звук: вкл</button>
       <button class="icon-btn" id="btn-help" type="button" title="Клавиши (H)">Клавиши</button>
-      <button class="icon-btn" id="btn-reset" type="button" title="На старт (R)">Старт</button>
+      <button class="icon-btn" id="btn-reset" type="button" title="Мгновенный рестарт (R)">Рестарт</button>
     </div>
 
     <div class="bottom-hud">
@@ -40,24 +52,30 @@
 
     <div class="keys-panel" id="keys-panel">
       <div class="key-row"><span>Движение и air-strafe</span><span class="kbd">W A S D</span></div>
-      <div class="key-row"><span>Прыжок · двойной · отскок</span><span class="kbd">Space</span></div>
-      <div class="key-row"><span>Воздушный рывок</span><span class="kbd">Shift</span></div>
+      <div class="key-row"><span>Прыжок · двойной (новая стена)</span><span class="kbd">Space</span></div>
+      <div class="key-row"><span>Рывок в сторону движения</span><span class="kbd">Shift</span></div>
       <div class="key-row"><span>Подкат · разгон со склона</span><span class="kbd">Ctrl / C</span></div>
-      <div class="key-row"><span>Рывок с уступа (в конце зацепа)</span><span class="kbd">Space</span></div>
-      <div class="key-row"><span>На старт · Пауза</span><span class="kbd">R · Esc / P</span></div>
+      <div class="key-row"><span>Superglide (золотое кольцо уступа)</span><span class="kbd">Space</span></div>
+      <div class="key-row"><span>Мгновенный рестарт · Пауза</span><span class="kbd">R · Esc / P</span></div>
     </div>
 
+    <!-- Стартовый экран и пауза -->
     <div class="overlay" id="overlay">
       <div class="card">
+        <div class="mode-switch" role="tablist" aria-label="Режим игры">
+          <button type="button" class="mode-chip active" data-mode="speedrun">Спидран «Путь Солнца»</button>
+          <button type="button" class="mode-chip" data-mode="sandbox">Свободный полигон</button>
+        </div>
+
         <h1 id="overlay-title">Небесные руины</h1>
-        <p id="overlay-desc">3D паркур-полигон: комбинируй бег по золотым стенам, зацеп за уступы, двойной прыжок, подкаты со склонов и рывок сквозь бирюзовые кольца.</p>
+        <p id="overlay-desc">Спидран-трасса с таймером, медалями и 3D-призраком твоего лучшего забега. Бег по стенам держит только на скорости; рывок обновляется на земле, трамплинах и в бирюзовых кольцах.</p>
 
         <div class="controls-list">
           <div><span>Движение и air-strafe</span><span class="kbd">W A S D</span></div>
           <div><span>Прыжок · двойной · отскок</span><span class="kbd">Space</span></div>
-          <div><span>Воздушный рывок</span><span class="kbd">Shift</span></div>
+          <div><span>Рывок по движению (земля / кольца)</span><span class="kbd">Shift</span></div>
           <div><span>Подкат и разгон со склона</span><span class="kbd">Ctrl / C</span></div>
-          <div><span>Сброс на старт · Пауза</span><span class="kbd">R · Esc / P</span></div>
+          <div><span>Рестарт · Пауза</span><span class="kbd">R · Esc / P</span></div>
         </div>
 
         <label class="sens-row" for="sens-slider">
@@ -75,10 +93,40 @@
           </div>
         </div>
 
+        <div class="scale-row" id="ghost-row">
+          <span>3D-призрак лучшего забега</span>
+          <button type="button" class="scale-chip active" id="btn-ghost">Вкл</button>
+        </div>
+
         <button class="primary-btn" id="btn-play" type="button">Играть</button>
         <div class="btn-row">
           <button class="icon-btn" id="btn-fullscreen" type="button">Во весь экран</button>
           <button class="icon-btn" id="btn-restart-pause" type="button">Сначала (R)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Экран финиша забега -->
+    <div class="overlay hidden" id="finish-overlay">
+      <div class="card finish-card">
+        <div class="finish-top">
+          <span class="medal-badge" id="fin-medal">Золото</span>
+          <span class="record-tag hidden" id="fin-record">Новый рекорд!</span>
+        </div>
+        <div class="finish-time" id="fin-time">24.18 с</div>
+        <p class="finish-sub" id="fin-sub">Рекорд трассы: 24.18 с · До Аса: 20.00 с</p>
+
+        <div class="medals-legend">
+          <span>Бронза ≤ 42 с</span>
+          <span>Серебро ≤ 32 с</span>
+          <span>Золото ≤ 25 с</span>
+          <span>Ас ≤ 20 с</span>
+        </div>
+
+        <button class="primary-btn" id="btn-finish-retry" type="button">Новый заезд (R)</button>
+        <div class="btn-row">
+          <button class="icon-btn" id="btn-finish-sandbox" type="button">Свободный полигон</button>
+          <button class="icon-btn" id="btn-finish-menu" type="button">Меню</button>
         </div>
       </div>
     </div>
