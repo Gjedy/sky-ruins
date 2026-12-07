@@ -8,6 +8,7 @@ interface SpeedLine {
 export class HudOverlay {
   private readonly hudCanvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
+  private readonly fpsEl: HTMLElement;
   private readonly speedEl: HTMLElement;
   private readonly stateEl: HTMLElement;
   private readonly comboEl: HTMLElement;
@@ -18,9 +19,19 @@ export class HudOverlay {
   private readonly speedLines: SpeedLine[];
   private toastTimer: number | null = null;
 
+  // Кэш строк, чтобы не трогать DOM лишний раз на каждом кадре
+  private lastSpeed = -1;
+  private lastState = '';
+  private lastCombo = -1;
+  private lastPeak = -1;
+  private lastRings = -1;
+  private lastFps = -1;
+  private lastBarPct = -1;
+
   constructor() {
     this.hudCanvas = document.getElementById('hud-canvas') as HTMLCanvasElement;
     this.ctx = this.hudCanvas.getContext('2d')!;
+    this.fpsEl = document.getElementById('stat-fps')!;
     this.speedEl = document.getElementById('hud-speed')!;
     this.stateEl = document.getElementById('hud-state')!;
     this.comboEl = document.getElementById('hud-combo')!;
@@ -29,20 +40,18 @@ export class HudOverlay {
     this.ringsEl = document.getElementById('stat-rings')!;
     this.toastEl = document.getElementById('toast')!;
 
-    this.speedLines = Array.from({ length: 24 }, (_, i) => ({
-      ang: (i / 24) * Math.PI * 2 + (i % 3) * 0.08,
+    this.speedLines = Array.from({ length: 18 }, (_, i) => ({
+      ang: (i / 18) * Math.PI * 2 + (i % 3) * 0.08,
       off: Math.random(),
     }));
     this.resize();
   }
 
   public resize(): void {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = window.innerWidth;
     const h = window.innerHeight;
-    this.hudCanvas.width = Math.max(1, Math.round(w * dpr));
-    this.hudCanvas.height = Math.max(1, Math.round(h * dpr));
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.hudCanvas.width = Math.max(1, w);
+    this.hudCanvas.height = Math.max(1, h);
   }
 
   public showToast(msg: string): void {
@@ -52,22 +61,22 @@ export class HudOverlay {
     this.toastTimer = window.setTimeout(() => this.toastEl.classList.remove('show'), 2600);
   }
 
-  public draw(player: PlayerState, totalRings: number, isPlaying: boolean, tSec: number): void {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+  public draw(player: PlayerState, totalRings: number, isPlaying: boolean, tSec: number, fps: number): void {
+    const w = this.hudCanvas.width;
+    const h = this.hudCanvas.height;
     const ctx = this.ctx;
     ctx.clearRect(0, 0, w, h);
 
     const spd = Math.hypot(player.vx, player.vz);
     const boost = Math.max(0, Math.min(1, (spd - 17) / 22));
     if (boost > 0.04) {
-      ctx.strokeStyle = 'rgba(255, 248, 228, 0.52)';
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = 'rgba(255, 248, 228, 0.5)';
+      ctx.lineWidth = 1.5;
       for (const sl of this.speedLines) {
         const p = (tSec * 2.8 + sl.off) % 1;
         const r0 = Math.min(w, h) * (0.36 + p * 0.26);
-        const r1 = r0 + 30 + boost * 48;
-        ctx.globalAlpha = boost * (1 - p) * 0.65;
+        const r1 = r0 + 28 + boost * 44;
+        ctx.globalAlpha = boost * (1 - p) * 0.62;
         ctx.beginPath();
         ctx.moveTo(w * 0.5 + Math.cos(sl.ang) * r0, h * 0.5 + Math.sin(sl.ang) * r0);
         ctx.lineTo(w * 0.5 + Math.cos(sl.ang) * r1, h * 0.5 + Math.sin(sl.ang) * r1);
@@ -84,14 +93,12 @@ export class HudOverlay {
       ctx.arc(cx, cy, 2.8, 0, Math.PI * 2);
       ctx.fill();
 
-      // Верхняя золотая дуга: двойной прыжок (Space)
       ctx.strokeStyle = player.doubleJumpReady ? 'rgba(226, 150, 32, 0.9)' : 'rgba(60, 42, 30, 0.22)';
       ctx.lineWidth = 2.2;
       ctx.beginPath();
       ctx.arc(cx, cy, 13, Math.PI * 1.2, Math.PI * 1.8);
       ctx.stroke();
 
-      // Нижняя бирюзовая дуга: воздушный рывок (Shift)
       ctx.strokeStyle = player.dashReady ? 'rgba(20, 184, 174, 0.9)' : 'rgba(60, 42, 30, 0.22)';
       ctx.lineWidth = 2.2;
       ctx.beginPath();
@@ -99,11 +106,36 @@ export class HudOverlay {
       ctx.stroke();
     }
 
-    this.speedEl.textContent = String(Math.round(spd));
-    this.stateEl.textContent = player.stateLabel;
-    this.comboEl.textContent = player.combo > 1 ? `×${player.combo}` : '';
-    this.barEl.style.width = `${Math.min(100, (spd / 42) * 100)}%`;
-    this.peakEl.textContent = `Пик: ${Math.round(player.peakSpeed)} м/с`;
-    this.ringsEl.textContent = `Кольца: ${player.ringsCollected} / ${totalRings}`;
+    const rSpd = Math.round(spd);
+    if (rSpd !== this.lastSpeed) {
+      this.lastSpeed = rSpd;
+      this.speedEl.textContent = String(rSpd);
+    }
+    if (player.stateLabel !== this.lastState) {
+      this.lastState = player.stateLabel;
+      this.stateEl.textContent = player.stateLabel;
+    }
+    if (player.combo !== this.lastCombo) {
+      this.lastCombo = player.combo;
+      this.comboEl.textContent = player.combo > 1 ? `×${player.combo}` : '';
+    }
+    const barPct = Math.round(Math.min(100, (spd / 42) * 100));
+    if (barPct !== this.lastBarPct) {
+      this.lastBarPct = barPct;
+      this.barEl.style.width = `${barPct}%`;
+    }
+    const rPeak = Math.round(player.peakSpeed);
+    if (rPeak !== this.lastPeak) {
+      this.lastPeak = rPeak;
+      this.peakEl.textContent = `Пик: ${rPeak} м/с`;
+    }
+    if (player.ringsCollected !== this.lastRings) {
+      this.lastRings = player.ringsCollected;
+      this.ringsEl.textContent = `Кольца: ${player.ringsCollected} / ${totalRings}`;
+    }
+    if (fps !== this.lastFps && fps > 0) {
+      this.lastFps = fps;
+      this.fpsEl.textContent = `${fps} FPS`;
+    }
   }
 }

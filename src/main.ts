@@ -38,6 +38,15 @@ sensSlider.addEventListener('input', () => {
   sensVal.textContent = `${sensitivity.toFixed(1)}×`;
 });
 
+const scaleChips = Array.from(document.querySelectorAll<HTMLButtonElement>('.scale-chip'));
+for (const chip of scaleChips) {
+  chip.addEventListener('click', () => {
+    const scale = parseFloat(chip.dataset.scale || '1') || 1;
+    renderer.setRenderScale(scale);
+    for (const c of scaleChips) c.classList.toggle('active', c === chip);
+  });
+}
+
 function setPlayingState(active: boolean): void {
   isPlaying = active;
   canvas.style.cursor = active ? 'none' : 'default';
@@ -230,11 +239,21 @@ function handleEvent(ev: PhysicsEvent): void {
 const FIXED_DT = 1 / 120;
 let accum = 0;
 let lastNow = performance.now();
+let fpsFrames = 0;
+let fpsLastSample = lastNow;
+let currentFps = 0;
 
 function loop(now: number): void {
   const frameDt = Math.min(0.05, (now - lastNow) / 1000);
   lastNow = now;
   const tSec = now / 1000;
+
+  fpsFrames++;
+  if (now - fpsLastSample >= 400) {
+    currentFps = Math.round((fpsFrames * 1000) / (now - fpsLastSample));
+    fpsFrames = 0;
+    fpsLastSample = now;
+  }
 
   if (isPlaying) {
     const input: MovementInput = {
@@ -258,11 +277,10 @@ function loop(now: number): void {
     const spd = Math.hypot(player.vx, player.vz);
     sound.updateContinuous(spd, player.isSliding, player.isWallRunning, player.onGround, frameDt);
 
-    // Искры подката и бега по стене
     if ((player.isSliding && player.onGround && spd > 10) || player.isWallRunning) {
       slideParticleTimer -= frameDt;
       if (slideParticleTimer <= 0) {
-        slideParticleTimer = 0.045;
+        slideParticleTimer = 0.065;
         renderer.spawnBurst(
           player.x,
           player.y + (player.isWallRunning ? 0.9 : 0.12),
@@ -276,7 +294,7 @@ function loop(now: number): void {
   }
 
   renderer.render(player, level, tSec, frameDt);
-  hud.draw(player, level.rings.length, isPlaying, tSec);
+  hud.draw(player, level.rings.length, isPlaying, tSec, currentFps);
   requestAnimationFrame(loop);
 }
 

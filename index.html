@@ -15,6 +15,8 @@
 
     <div class="top-bar">
       <div class="glass-pill">
+        <span id="stat-fps">-- FPS</span>
+        <span class="sep">·</span>
         <span id="stat-peak">Пик: 0 м/с</span>
         <span class="sep">·</span>
         <span id="stat-rings">Кольца: 0 / 9</span>
@@ -63,6 +65,15 @@
           <input id="sens-slider" type="range" min="0.4" max="2.2" step="0.1" value="1.0" />
           <span class="kbd" id="sens-val">1.0×</span>
         </label>
+
+        <div class="scale-row" role="group" aria-label="Масштаб рендера">
+          <span>Масштаб рендера</span>
+          <div class="scale-chips">
+            <button type="button" class="scale-chip" data-scale="0.5">50%</button>
+            <button type="button" class="scale-chip" data-scale="0.75">75%</button>
+            <button type="button" class="scale-chip active" data-scale="1">100%</button>
+          </div>
+        </div>
 
         <button class="primary-btn" id="btn-play" type="button">Играть</button>
         <div class="btn-row">

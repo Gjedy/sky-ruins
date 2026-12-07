@@ -1,9 +1,6 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import type { LevelData, PlayerState, RampDef } from '../types';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import type { BoxDef, LevelData, MaterialKind, PlayerState, RampDef } from '../types';
 import { createProceduralTextures, type ProceduralTextures } from './textures';
 
 interface Particle {
@@ -19,141 +16,162 @@ interface Particle {
   size: number;
 }
 
+function createWorldMappedBox(b: BoxDef, tileSize: number): THREE.BufferGeometry {
+  const sx = b.x1 - b.x0;
+  const sy = b.y1 - b.y0;
+  const sz = b.z1 - b.z0;
+  const geo = new THREE.BoxGeometry(sx, sy, sz).toNonIndexed();
+  const pos = geo.getAttribute('position');
+  const norm = geo.getAttribute('normal');
+  const uv = geo.getAttribute('uv');
+
+  const cx = (b.x0 + b.x1) * 0.5;
+  const cy = (b.y0 + b.y1) * 0.5;
+  const cz = (b.z0 + b.z1) * 0.5;
+
+  for (let i = 0; i < pos.count; i++) {
+    const wx = pos.getX(i) + cx;
+    const wy = pos.getY(i) + cy;
+    const wz = pos.getZ(i) + cz;
+    pos.setXYZ(i, wx, wy, wz);
+
+    const nx = Math.abs(norm.getX(i));
+    const ny = Math.abs(norm.getY(i));
+    if (b.mat === 'wallrun') {
+      // Золотая полоса идёт ровно вдоль длинной стены и по высоте блока
+      const u = nx > 0.5 ? wz / 6 : wx / 6;
+      const v = (wy - b.y0) / Math.max(0.1, sy);
+      uv.setXY(i, u, v);
+    } else if (ny > 0.5) {
+      uv.setXY(i, wx / tileSize, wz / tileSize);
+    } else if (nx > 0.5) {
+      uv.setXY(i, wz / tileSize, wy / tileSize);
+    } else {
+      uv.setXY(i, wx / tileSize, wy / tileSize);
+    }
+  }
+  return geo;
+}
+
+function createRampGeometry(r: RampDef, tileSize: number): THREE.BufferGeometry {
+  const { x0, x1, z0, z1, yStart, yEnd, thickness } = r;
+  const y0b = yStart - thickness;
+  const y1b = yEnd - thickness;
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const pushQuad = (
+    p0: [number, number, number],
+    p1: [number, number, number],
+    p2: [number, number, number],
+    p3: [number, number, number],
+    uScale: number,
+    vScale: number,
+  ) => {
+    positions.push(...p0, ...p1, ...p2, ...p0, ...p2, ...p3);
+    uvs.push(0, 0, 0, vScale, uScale, vScale, 0, 0, uScale, vScale, uScale, 0);
+  };
+
+  const w = x1 - x0;
+  const l = Math.hypot(z1 - z0, yEnd - yStart);
+  pushQuad([x0, yStart, z0], [x0, yEnd, z1], [x1, yEnd, z1], [x1, yStart, z0], w / tileSize, l / tileSize);
+  pushQuad([x0, y0b, z0], [x1, y0b, z0], [x1, y1b, z1], [x0, y1b, z1], w / tileSize, l / tileSize);
+  pushQuad([x0, y0b, z0], [x0, y1b, z1], [x0, yEnd, z1], [x0, yStart, z0], thickness / tileSize, l / tileSize);
+  pushQuad([x1, y0b, z0], [x1, yStart, z0], [x1, yEnd, z1], [x1, y1b, z1], thickness / tileSize, l / tileSize);
+  pushQuad([x0, y0b, z0], [x0, yStart, z0], [x1, yStart, z0], [x1, y0b, z0], w / tileSize, thickness / tileSize);
+  pushQuad([x0, y1b, z1], [x1, y1b, z1], [x1, yEnd, z1], [x0, yEnd, z1], w / tileSize, thickness / tileSize);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.computeVertexNormals();
+  return geo;
+}
+
 export class GameRenderer {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
-  private readonly composer: EffectComposer;
-  private readonly bloomPass: UnrealBloomPass;
-  private readonly skyUniforms: { uTime: { value: number } };
   private readonly textures: ProceduralTextures;
   private readonly ringMeshes: THREE.Mesh[] = [];
-  private readonly wallrunTextures: THREE.CanvasTexture[] = [];
-  private readonly boostTextures: THREE.CanvasTexture[] = [];
 
-  // 3D-руки от первого лица для анимации зацепа
   private readonly armsGroup: THREE.Group;
   private readonly leftArm: THREE.Group;
   private readonly rightArm: THREE.Group;
 
-  // Лёгкая 3D-система частиц (искры подката, взрывы колец, отскоки)
   private readonly particles: Particle[] = [];
-  private readonly maxParticles = 140;
+  private readonly maxParticles = 48;
   private readonly particleMesh: THREE.InstancedMesh;
   private readonly dummy = new THREE.Object3D();
 
   constructor(canvas: HTMLCanvasElement, level: LevelData) {
+    // Максимум FPS: прямой рендер без постобработки, без shadow maps, pixelRatio = 1, antialias = false
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
+      antialias: false,
       powerPreference: 'high-performance',
+      stencil: false,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(1);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.shadowMap.enabled = false;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0xfbe0b6, 0.0046);
+    this.scene.fog = new THREE.FogExp2(0xfbe0b6, 0.0048);
 
-    this.camera = new THREE.PerspectiveCamera(78, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 420);
+    this.camera = new THREE.PerspectiveCamera(78, window.innerWidth / Math.max(1, window.innerHeight), 0.12, 340);
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
 
-    // Постобработка: мягкий солнечный Bloom только на светящихся кольцах, ускорителях и солнце
-    this.composer = new EffectComposer(this.renderer);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(window.innerWidth, window.innerHeight),
-      0.28,
-      0.42,
-      0.96,
-    );
-    this.composer.addPass(this.bloomPass);
-    this.composer.addPass(new OutputPass());
-
-    // Небесный купол (глубокий лазурный зенит -> персиковый горизонт -> тёплое солнце)
-    this.skyUniforms = { uTime: { value: 0 } };
+    // Сверхлёгкий небесный купол (без облачных циклов — чистый градиент и солнце)
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
-      uniforms: this.skyUniforms,
+      fog: false,
       vertexShader: `
         varying vec3 vDir;
         void main() {
           vDir = normalize(position);
-          vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          gl_Position = projectionMatrix * mv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }
       `,
       fragmentShader: `
         varying vec3 vDir;
-        uniform float uTime;
         void main() {
           vec3 dir = normalize(vDir);
           float h = clamp(dir.y, -0.35, 1.0);
-          vec3 skyTop = vec3(0.18, 0.36, 0.62);
-          vec3 skyMid = vec3(0.80, 0.54, 0.47);
-          vec3 skyHor = vec3(0.98, 0.87, 0.69);
-          vec3 skyLow = vec3(0.93, 0.78, 0.62);
+          vec3 skyTop = vec3(0.20, 0.38, 0.64);
+          vec3 skyMid = vec3(0.81, 0.56, 0.49);
+          vec3 skyHor = vec3(0.99, 0.89, 0.72);
+          vec3 skyLow = vec3(0.94, 0.79, 0.64);
           vec3 col = h >= 0.0
             ? mix(skyHor, mix(skyMid, skyTop, smoothstep(0.14, 0.78, h)), smoothstep(0.0, 0.52, h))
             : mix(skyHor, skyLow, smoothstep(0.0, -0.32, h));
 
-          if (dir.y > 0.03) {
-            vec2 uv = dir.xz / (dir.y + 0.22) * 0.65 + vec2(uTime * 0.008, uTime * 0.004);
-            float c1 = sin(uv.x * 2.1 + sin(uv.y * 1.7)) * cos(uv.y * 2.4 - uv.x * 0.9);
-            float cloud = smoothstep(0.32, 0.85, c1) * smoothstep(0.03, 0.22, dir.y) * smoothstep(0.85, 0.25, dir.y);
-            col = mix(col, vec3(1.0, 0.95, 0.87), cloud * 0.34);
-          }
-
-          // Переводим базовое небо в линейное пространство под OutputPass
-          vec3 lin = pow(max(col, vec3(0.0)), vec3(2.2));
-
-          // Тёплое солнце (HDR > 1.0 для мягкого bloom-ореола)
           vec3 sunDir = normalize(vec3(0.55, 0.36, -0.75));
           float sunAmt = max(0.0, dot(dir, sunDir));
-          lin += vec3(1.0, 0.72, 0.38) * pow(sunAmt, 12.0) * 0.55;
-          lin += vec3(1.9, 1.7, 1.3) * smoothstep(0.9968, 0.9992, sunAmt);
-
-          gl_FragColor = vec4(lin, 1.0);
+          col += vec3(1.0, 0.86, 0.62) * pow(sunAmt, 10.0) * 0.42;
+          col += vec3(1.0, 0.97, 0.90) * smoothstep(0.9965, 0.9992, sunAmt) * 0.9;
+          gl_FragColor = vec4(col, 1.0);
         }
       `,
     });
-    const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(320, 28, 20), skyMat);
+    const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(280, 16, 10), skyMat);
     skyMesh.frustumCulled = false;
     this.scene.add(skyMesh);
 
-    // Освещение: полусферный тёплый отскок + направленное солнце с мягкими тенями
-    const hemi = new THREE.HemisphereLight(0xfff4e4, 0xd8a88a, 0.92);
+    // Простое и чёткое направленное освещение (без теней и PBR)
+    const hemi = new THREE.HemisphereLight(0xfff5e6, 0xd4a487, 0.95);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xfff1d6, 1.55);
-    sun.position.set(62, 96, -72);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.near = 10;
-    sun.shadow.camera.far = 280;
-    const d = 110;
-    sun.shadow.camera.left = -d;
-    sun.shadow.camera.right = d;
-    sun.shadow.camera.top = d;
-    sun.shadow.camera.bottom = -d;
-    sun.shadow.bias = -0.0005;
-    sun.shadow.normalBias = 0.04;
+    const sun = new THREE.DirectionalLight(0xfff0d4, 1.15);
+    sun.position.set(55, 90, -65);
     this.scene.add(sun);
 
-    const rim = new THREE.DirectionalLight(0xffe0bc, 0.35);
-    rim.position.set(-55, 35, 65);
-    this.scene.add(rim);
+    this.textures = createProceduralTextures(2);
+    this.buildMergedLevel(level);
 
-    // Процедурные текстуры и геометрия полигона
-    this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy());
-    this.buildLevel(level);
-
-    // 3D-руки от первого лица (видны при зацепе и подтягивании)
     const { group, left, right } = this.buildClimbingArms();
     this.armsGroup = group;
     this.leftArm = left;
@@ -161,8 +179,7 @@ export class GameRenderer {
     this.armsGroup.visible = false;
     this.camera.add(this.armsGroup);
 
-    // Инстансированный пул частиц
-    const pGeo = new THREE.OctahedronGeometry(0.14, 0);
+    const pGeo = new THREE.OctahedronGeometry(0.13, 0);
     const pMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     this.particleMesh = new THREE.InstancedMesh(pGeo, pMat, this.maxParticles);
     this.particleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -171,90 +188,57 @@ export class GameRenderer {
     this.scene.add(this.particleMesh);
   }
 
-  private buildLevel(level: LevelData): void {
-    const distantMat = new THREE.MeshStandardMaterial({
-      color: 0xe6d2be,
-      roughness: 0.92,
-      metalness: 0.0,
-    });
-    const terracottaMat = new THREE.MeshStandardMaterial({
-      map: this.textures.terracotta,
-      roughness: 0.72,
-      metalness: 0.05,
-    });
+  private buildMergedLevel(level: LevelData): void {
+    // Объединяем все статические блоки и рампы в 5 мешей (всего 5 draw calls на весь уровень!)
+    const buckets: Record<MaterialKind, THREE.BufferGeometry[]> = {
+      marble: [],
+      wallrun: [],
+      boost: [],
+      terracotta: [],
+      distant: [],
+    };
 
     for (const b of level.boxes) {
-      const sx = b.x1 - b.x0;
-      const sy = b.y1 - b.y0;
-      const sz = b.z1 - b.z0;
-      const geo = new THREE.BoxGeometry(sx, sy, sz);
-      let mat: THREE.Material;
-
-      if (b.mat === 'distant') {
-        mat = distantMat;
-      } else if (b.mat === 'terracotta') {
-        mat = terracottaMat;
-      } else if (b.mat === 'wallrun') {
-        const tex = this.textures.wallrun.clone();
-        tex.needsUpdate = true;
-        const len = Math.max(sx, sz);
-        tex.repeat.set(Math.max(1, len / 6), Math.max(1, sy / 7));
-        this.wallrunTextures.push(tex);
-        mat = new THREE.MeshStandardMaterial({
-          map: tex,
-          roughness: 0.42,
-          metalness: 0.25,
-          emissive: new THREE.Color(0x9b5a08),
-          emissiveIntensity: 0.22,
-        });
-      } else if (b.mat === 'boost') {
-        const tex = this.textures.boost.clone();
-        tex.needsUpdate = true;
-        tex.repeat.set(Math.max(1, sx / 2.5), Math.max(1, sz / 2.5));
-        this.boostTextures.push(tex);
-        mat = new THREE.MeshStandardMaterial({
-          map: tex,
-          color: 0x22e3d8,
-          emissive: new THREE.Color(0x16c7bd),
-          emissiveIntensity: 0.95,
-          roughness: 0.2,
-        });
-      } else {
-        const tex = this.textures.marble.clone();
-        tex.needsUpdate = true;
-        tex.repeat.set(Math.max(1, Math.max(sx, sz) / 6), Math.max(1, Math.max(sz, sy) / 6));
-        mat = new THREE.MeshStandardMaterial({
-          map: tex,
-          roughness: 0.78,
-          metalness: 0.03,
-        });
-      }
-
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.set((b.x0 + b.x1) * 0.5, (b.y0 + b.y1) * 0.5, (b.z0 + b.z1) * 0.5);
-      if (b.mat !== 'distant') {
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
-      }
-      this.scene.add(mesh);
+      const tile = b.mat === 'boost' ? 2.8 : 6.0;
+      buckets[b.mat].push(createWorldMappedBox(b, tile));
     }
-
     for (const r of level.ramps) {
-      const mesh = this.createRampMesh(r);
-      this.scene.add(mesh);
+      const tile = r.mat === 'boost' ? 3.5 : 6.0;
+      buckets[r.mat].push(createRampGeometry(r, tile));
     }
 
-    // Светящиеся бирюзовые кольца обновления рывка
-    const ringGeo = new THREE.TorusGeometry(2.05, 0.16, 12, 32);
+    const materials: Record<MaterialKind, THREE.Material> = {
+      marble: new THREE.MeshLambertMaterial({ map: this.textures.marble }),
+      wallrun: new THREE.MeshLambertMaterial({
+        map: this.textures.wallrun,
+        emissive: new THREE.Color(0x6e4006),
+        emissiveIntensity: 0.25,
+      }),
+      boost: new THREE.MeshBasicMaterial({ map: this.textures.boost }),
+      terracotta: new THREE.MeshLambertMaterial({ map: this.textures.terracotta }),
+      distant: new THREE.MeshLambertMaterial({ color: 0xe6d2be }),
+    };
+
+    (Object.keys(buckets) as MaterialKind[]).forEach((kind) => {
+      const geos = buckets[kind];
+      if (geos.length === 0) return;
+      const merged = mergeGeometries(geos, false);
+      for (const g of geos) g.dispose();
+      if (merged) {
+        const mesh = new THREE.Mesh(merged, materials[kind]);
+        mesh.matrixAutoUpdate = false;
+        mesh.updateMatrix();
+        this.scene.add(mesh);
+      }
+    });
+
+    // Светящиеся бирюзовые кольца (лёгкий MeshBasicMaterial + простая геометрия)
+    const ringGeo = new THREE.TorusGeometry(2.05, 0.16, 7, 18);
     for (const rg of level.rings) {
-      const mat = new THREE.MeshStandardMaterial({
-        color: 0x3ef0e6,
-        emissive: new THREE.Color(0x1bd6cc),
-        emissiveIntensity: 1.25,
-        roughness: 0.18,
-        metalness: 0.2,
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x26e5da,
         transparent: true,
-        opacity: 0.96,
+        opacity: 0.94,
       });
       const mesh = new THREE.Mesh(ringGeo, mat);
       mesh.position.set(rg.x, rg.y, rg.z);
@@ -264,91 +248,19 @@ export class GameRenderer {
     }
   }
 
-  private createRampMesh(r: RampDef): THREE.Mesh {
-    const { x0, x1, z0, z1, yStart, yEnd, thickness } = r;
-    const y0b = yStart - thickness;
-    const y1b = yEnd - thickness;
-
-    const positions: number[] = [];
-    const uvs: number[] = [];
-    const pushQuad = (
-      p0: [number, number, number],
-      p1: [number, number, number],
-      p2: [number, number, number],
-      p3: [number, number, number],
-      uScale: number,
-      vScale: number,
-    ) => {
-      positions.push(...p0, ...p1, ...p2, ...p0, ...p2, ...p3);
-      uvs.push(0, 0, 0, vScale, uScale, vScale, 0, 0, uScale, vScale, uScale, 0);
-    };
-
-    const w = x1 - x0;
-    const l = Math.hypot(z1 - z0, yEnd - yStart);
-    // Верхняя наклонная поверхность
-    pushQuad([x0, yStart, z0], [x0, yEnd, z1], [x1, yEnd, z1], [x1, yStart, z0], w / 6, l / 6);
-    // Нижняя поверхность
-    pushQuad([x0, y0b, z0], [x1, y0b, z0], [x1, y1b, z1], [x0, y1b, z1], w / 6, l / 6);
-    // Боковины
-    pushQuad([x0, y0b, z0], [x0, y1b, z1], [x0, yEnd, z1], [x0, yStart, z0], thickness / 4, l / 6);
-    pushQuad([x1, y0b, z0], [x1, yStart, z0], [x1, yEnd, z1], [x1, y1b, z1], thickness / 4, l / 6);
-    // Торцы
-    pushQuad([x0, y0b, z0], [x0, yStart, z0], [x1, yStart, z0], [x1, y0b, z0], w / 6, thickness / 4);
-    pushQuad([x0, y1b, z1], [x1, y1b, z1], [x1, yEnd, z1], [x0, yEnd, z1], w / 6, thickness / 4);
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-    geo.computeVertexNormals();
-
-    let mat: THREE.Material;
-    if (r.mat === 'boost') {
-      const tex = this.textures.boost.clone();
-      tex.needsUpdate = true;
-      tex.repeat.set(1, Math.max(1, l / 4));
-      this.boostTextures.push(tex);
-      mat = new THREE.MeshStandardMaterial({
-        map: tex,
-        color: 0x22e3d8,
-        emissive: new THREE.Color(0x16c7bd),
-        emissiveIntensity: 0.9,
-        roughness: 0.2,
-      });
-    } else {
-      const tex = this.textures.marble.clone();
-      tex.needsUpdate = true;
-      mat = new THREE.MeshStandardMaterial({
-        map: tex,
-        roughness: 0.76,
-        metalness: 0.04,
-      });
-    }
-
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    return mesh;
-  }
-
   private buildClimbingArms(): { group: THREE.Group; left: THREE.Group; right: THREE.Group } {
     const group = new THREE.Group();
-    const sleeveMat = new THREE.MeshStandardMaterial({ color: 0xf7efe2, roughness: 0.65 });
-    const cuffMat = new THREE.MeshStandardMaterial({
-      color: 0xe8a025,
-      roughness: 0.35,
-      metalness: 0.55,
-      emissive: new THREE.Color(0x6b4104),
-      emissiveIntensity: 0.2,
-    });
-    const gloveMat = new THREE.MeshStandardMaterial({ color: 0x33251d, roughness: 0.78 });
+    const sleeveMat = new THREE.MeshLambertMaterial({ color: 0xf7efe2 });
+    const cuffMat = new THREE.MeshLambertMaterial({ color: 0xe8a025 });
+    const gloveMat = new THREE.MeshLambertMaterial({ color: 0x33251d });
 
     const makeArm = (side: -1 | 1): THREE.Group => {
       const arm = new THREE.Group();
-      const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.062, 0.52, 10), sleeveMat);
+      const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.062, 0.52, 8), sleeveMat);
       forearm.position.set(0, -0.26, 0);
       arm.add(forearm);
 
-      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.047, 0.047, 0.042, 10), cuffMat);
+      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.047, 0.047, 0.042, 8), cuffMat);
       cuff.position.set(0, -0.01, 0);
       arm.add(cuff);
 
@@ -372,9 +284,10 @@ export class GameRenderer {
     return { group, left, right };
   }
 
-  public spawnBurst(x: number, y: number, z: number, hexColor: number, count = 14, speed = 7): void {
+  public spawnBurst(x: number, y: number, z: number, hexColor: number, count = 8, speed = 7): void {
     const baseColor = new THREE.Color(hexColor);
-    for (let i = 0; i < count; i++) {
+    const n = Math.min(count, 12);
+    for (let i = 0; i < n; i++) {
       if (this.particles.length >= this.maxParticles) {
         this.particles.shift();
       }
@@ -388,12 +301,18 @@ export class GameRenderer {
         vx: Math.cos(theta) * Math.cos(phi) * spd,
         vy: Math.sin(phi) * spd + 1.8,
         vz: Math.sin(theta) * Math.cos(phi) * spd,
-        life: 0.35 + Math.random() * 0.35,
-        maxLife: 0.7,
+        life: 0.3 + Math.random() * 0.25,
+        maxLife: 0.55,
         color: baseColor,
-        size: 0.7 + Math.random() * 0.8,
+        size: 0.7 + Math.random() * 0.7,
       });
     }
+  }
+
+  public setRenderScale(scale: number): void {
+    const clamped = Math.max(0.4, Math.min(1.5, scale));
+    this.renderer.setPixelRatio(clamped);
+    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
   }
 
   public resize(): void {
@@ -402,38 +321,25 @@ export class GameRenderer {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
-    this.composer.setSize(w, h);
-    this.bloomPass.setSize(w, h);
   }
 
   public render(player: PlayerState, level: LevelData, tSec: number, dt: number): void {
-    this.skyUniforms.uTime.value = tSec;
+    // Одна текстура на все стены и одна на ускорители — 2 присваивания вместо 20
+    this.textures.wallrun.offset.x = (this.textures.wallrun.offset.x - dt * 0.55) % 1;
+    this.textures.boost.offset.y = (this.textures.boost.offset.y - dt * 0.85) % 1;
 
-    // Плавная прокрутка шевронов на золотых стенах и ускорителях
-    for (const tex of this.wallrunTextures) {
-      tex.offset.x = (tex.offset.x - dt * 0.55) % 1;
-    }
-    for (const tex of this.boostTextures) {
-      tex.offset.y = (tex.offset.y - dt * 0.85) % 1;
-    }
-
-    // Обновляем бирюзовые кольца
     for (let i = 0; i < level.rings.length; i++) {
       const rg = level.rings[i];
       const mesh = this.ringMeshes[i];
       const ready = rg.cooldown <= 0;
-      const bob = Math.sin(tSec * 2.4 + i) * 0.22;
-      mesh.position.y = rg.y + bob;
+      mesh.position.y = rg.y + Math.sin(tSec * 2.4 + i) * 0.22;
       mesh.rotation.y = rg.rotY + Math.sin(tSec * 0.9 + i) * 0.16;
       mesh.rotation.z = tSec * (ready ? 0.95 : 0.25);
       const targetScale = ready ? 1.0 : 0.45;
       mesh.scale.setScalar(mesh.scale.x + (targetScale - mesh.scale.x) * Math.min(1, 10 * dt));
-      const mat = mesh.material as THREE.MeshStandardMaterial;
-      mat.opacity = ready ? 0.96 : 0.22;
-      mat.emissiveIntensity = ready ? 1.25 : 0.2;
+      (mesh.material as THREE.MeshBasicMaterial).opacity = ready ? 0.94 : 0.22;
     }
 
-    // Анимация 3D-рук при зацепе и подтягивании
     if (player.mantle.active) {
       this.armsGroup.visible = true;
       const mt = Math.min(1, player.mantle.t);
@@ -457,7 +363,6 @@ export class GameRenderer {
       this.armsGroup.visible = false;
     }
 
-    // Обновляем 3D-частицы
     let alive = 0;
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
@@ -485,7 +390,6 @@ export class GameRenderer {
       if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
     }
 
-    // Камера игрока
     const effPitch = Math.max(-1.48, Math.min(1.48, player.pitch + player.mantlePitch));
     this.camera.position.set(
       player.x,
@@ -493,11 +397,11 @@ export class GameRenderer {
       player.z,
     );
     this.camera.rotation.set(effPitch, player.yaw, player.roll, 'YXZ');
-    if (Math.abs(this.camera.fov - player.fov) > 0.05) {
+    if (Math.abs(this.camera.fov - player.fov) > 0.08) {
       this.camera.fov = player.fov;
       this.camera.updateProjectionMatrix();
     }
 
-    this.composer.render();
+    this.renderer.render(this.scene, this.camera);
   }
 }
