@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Небесные руины — 3D паркур</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232E598F'/%3E%3Ccircle cx='16' cy='16' r='8' fill='none' stroke='%2322E3D8' stroke-width='3'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%23F5B841'/%3E%3C/svg%3E" />
+</head>
+<body>
+  <div id="app">
+    <canvas id="game-canvas" tabindex="0"></canvas>
+    <canvas id="hud-canvas"></canvas>
+
+    <div class="toast" id="toast"></div>
+
+    <div class="top-bar">
+      <div class="glass-pill">
+        <span id="stat-peak">Пик: 0 м/с</span>
+        <span class="sep">·</span>
+        <span id="stat-rings">Кольца: 0 / 9</span>
+      </div>
+      <button class="icon-btn" id="btn-sound" type="button" title="Звук (M)">Звук: вкл</button>
+      <button class="icon-btn" id="btn-help" type="button" title="Клавиши (H)">Клавиши</button>
+      <button class="icon-btn" id="btn-reset" type="button" title="На старт (R)">Старт</button>
+    </div>
+
+    <div class="bottom-hud">
+      <div class="speed-card">
+        <span class="speed-val" id="hud-speed">0</span>
+        <span class="speed-unit">м/с</span>
+        <span class="move-state" id="hud-state">Покой</span>
+        <span class="combo-tag" id="hud-combo"></span>
+      </div>
+      <div class="speed-bar-track">
+        <div class="speed-bar-fill" id="hud-bar"></div>
+      </div>
+    </div>
+
+    <div class="keys-panel" id="keys-panel">
+      <div class="key-row"><span>Движение и air-strafe</span><span class="kbd">W A S D</span></div>
+      <div class="key-row"><span>Прыжок · двойной · отскок</span><span class="kbd">Space</span></div>
+      <div class="key-row"><span>Воздушный рывок</span><span class="kbd">Shift</span></div>
+      <div class="key-row"><span>Подкат · разгон со склона</span><span class="kbd">Ctrl / C</span></div>
+      <div class="key-row"><span>Рывок с уступа (в конце зацепа)</span><span class="kbd">Space</span></div>
+      <div class="key-row"><span>На старт · Пауза</span><span class="kbd">R · Esc / P</span></div>
+    </div>
+
+    <div class="overlay" id="overlay">
+      <div class="card">
+        <h1 id="overlay-title">Небесные руины</h1>
+        <p id="overlay-desc">3D паркур-полигон: комбинируй бег по золотым стенам, зацеп за уступы, двойной прыжок, подкаты со склонов и рывок сквозь бирюзовые кольца.</p>
+
+        <div class="controls-list">
+          <div><span>Движение и air-strafe</span><span class="kbd">W A S D</span></div>
+          <div><span>Прыжок · двойной · отскок</span><span class="kbd">Space</span></div>
+          <div><span>Воздушный рывок</span><span class="kbd">Shift</span></div>
+          <div><span>Подкат и разгон со склона</span><span class="kbd">Ctrl / C</span></div>
+          <div><span>Сброс на старт · Пауза</span><span class="kbd">R · Esc / P</span></div>
+        </div>
+
+        <label class="sens-row" for="sens-slider">
+          <span>Чувствительность мыши</span>
+          <input id="sens-slider" type="range" min="0.4" max="2.2" step="0.1" value="1.0" />
+          <span class="kbd" id="sens-val">1.0×</span>
+        </label>
+
+        <button class="primary-btn" id="btn-play" type="button">Играть</button>
+        <div class="btn-row">
+          <button class="icon-btn" id="btn-fullscreen" type="button">Во весь экран</button>
+          <button class="icon-btn" id="btn-restart-pause" type="button">Сначала (R)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
