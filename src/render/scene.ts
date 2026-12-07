@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import type { GhostSample } from '../game/speedrun';
 import type { BoxDef, LevelData, MaterialKind, PlayerState, RampDef } from '../types';
 import { createProceduralTextures, type ProceduralTextures } from './textures';
 
@@ -38,7 +39,6 @@ function createWorldMappedBox(b: BoxDef, tileSize: number): THREE.BufferGeometry
     const nx = Math.abs(norm.getX(i));
     const ny = Math.abs(norm.getY(i));
     if (b.mat === 'wallrun') {
-      // Золотая полоса идёт ровно вдоль длинной стены и по высоте блока
       const u = nx > 0.5 ? wz / 6 : wx / 6;
       const v = (wy - b.y0) / Math.max(0.1, sy);
       uv.setXY(i, u, v);
@@ -93,11 +93,21 @@ export class GameRenderer {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly textures: ProceduralTextures;
-  private readonly ringMeshes: THREE.Mesh[] = [];
+  private readonly levelRoot: THREE.Group;
+  private readonly materials: Record<MaterialKind, THREE.Material>;
+  private readonly ringGeo: THREE.TorusGeometry;
+  private readonly cpGeo: THREE.TorusGeometry;
+
+  private ringMeshes: THREE.Mesh[] = [];
+  private checkpointMeshes: THREE.Mesh[] = [];
+  private finishCurtain: THREE.Mesh | null = null;
 
   private readonly armsGroup: THREE.Group;
   private readonly leftArm: THREE.Group;
   private readonly rightArm: THREE.Group;
+
+  private readonly ghostGroup: THREE.Group;
+  private readonly ghostHalo: THREE.Mesh;
 
   private readonly particles: Particle[] = [];
   private readonly maxParticles = 48;
@@ -118,13 +128,13 @@ export class GameRenderer {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0xfbe0b6, 0.0048);
+    this.scene.fog = new THREE.FogExp2(0xfbe0b6, 0.0036);
 
-    this.camera = new THREE.PerspectiveCamera(78, window.innerWidth / Math.max(1, window.innerHeight), 0.12, 340);
+    this.camera = new THREE.PerspectiveCamera(78, window.innerWidth / Math.max(1, window.innerHeight), 0.12, 420);
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
 
-    // Сверхлёгкий небесный купол (без облачных циклов — чистый градиент и солнце)
+    // Сверхлёгкий небесный купол
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -157,11 +167,10 @@ export class GameRenderer {
         }
       `,
     });
-    const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(280, 16, 10), skyMat);
+    const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(360, 16, 10), skyMat);
     skyMesh.frustumCulled = false;
     this.scene.add(skyMesh);
 
-    // Простое и чёткое направленное освещение (без теней и PBR)
     const hemi = new THREE.HemisphereLight(0xfff5e6, 0xd4a487, 0.95);
     this.scene.add(hemi);
 
@@ -170,7 +179,23 @@ export class GameRenderer {
     this.scene.add(sun);
 
     this.textures = createProceduralTextures(2);
-    this.buildMergedLevel(level);
+    this.materials = {
+      marble: new THREE.MeshLambertMaterial({ map: this.textures.marble }),
+      wallrun: new THREE.MeshLambertMaterial({
+        map: this.textures.wallrun,
+        emissive: new THREE.Color(0x6e4006),
+        emissiveIntensity: 0.25,
+      }),
+      boost: new THREE.MeshBasicMaterial({ map: this.textures.boost }),
+      terracotta: new THREE.MeshLambertMaterial({ map: this.textures.terracotta }),
+      distant: new THREE.MeshLambertMaterial({ color: 0xe6d2be }),
+    };
+
+    this.ringGeo = new THREE.TorusGeometry(2.05, 0.16, 7, 18);
+    this.cpGeo = new THREE.TorusGeometry(3.4, 0.22, 8, 22);
+
+    this.levelRoot = new THREE.Group();
+    this.scene.add(this.levelRoot);
 
     const { group, left, right } = this.buildClimbingArms();
     this.armsGroup = group;
@@ -179,6 +204,12 @@ export class GameRenderer {
     this.armsGroup.visible = false;
     this.camera.add(this.armsGroup);
 
+    const ghost = this.buildGhostAvatar();
+    this.ghostGroup = ghost.group;
+    this.ghostHalo = ghost.halo;
+    this.ghostGroup.visible = false;
+    this.scene.add(this.ghostGroup);
+
     const pGeo = new THREE.OctahedronGeometry(0.13, 0);
     const pMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     this.particleMesh = new THREE.InstancedMesh(pGeo, pMat, this.maxParticles);
@@ -186,10 +217,36 @@ export class GameRenderer {
     this.particleMesh.frustumCulled = false;
     this.particleMesh.count = 0;
     this.scene.add(this.particleMesh);
+
+    this.loadLevel(level);
   }
 
-  private buildMergedLevel(level: LevelData): void {
-    // Объединяем все статические блоки и рампы в 5 мешей (всего 5 draw calls на весь уровень!)
+  public loadLevel(level: LevelData): void {
+    // Очищаем геометрию предыдущего уровня без утечек
+    for (let i = this.levelRoot.children.length - 1; i >= 0; i--) {
+      const child = this.levelRoot.children[i];
+      this.levelRoot.remove(child);
+      if (child instanceof THREE.Mesh) {
+        if (child.geometry !== this.ringGeo && child.geometry !== this.cpGeo) {
+          child.geometry.dispose();
+        }
+        const mat = child.material;
+        if (
+          mat instanceof THREE.Material &&
+          !Object.values(this.materials).includes(mat)
+        ) {
+          mat.dispose();
+        }
+      }
+    }
+    this.ringMeshes = [];
+    this.checkpointMeshes = [];
+    this.finishCurtain = null;
+    this.particles.length = 0;
+    this.particleMesh.count = 0;
+    this.ghostGroup.visible = false;
+
+    // 5 объединённых мешей на всю геометрию уровня
     const buckets: Record<MaterialKind, THREE.BufferGeometry[]> = {
       marble: [],
       wallrun: [],
@@ -207,45 +264,106 @@ export class GameRenderer {
       buckets[r.mat].push(createRampGeometry(r, tile));
     }
 
-    const materials: Record<MaterialKind, THREE.Material> = {
-      marble: new THREE.MeshLambertMaterial({ map: this.textures.marble }),
-      wallrun: new THREE.MeshLambertMaterial({
-        map: this.textures.wallrun,
-        emissive: new THREE.Color(0x6e4006),
-        emissiveIntensity: 0.25,
-      }),
-      boost: new THREE.MeshBasicMaterial({ map: this.textures.boost }),
-      terracotta: new THREE.MeshLambertMaterial({ map: this.textures.terracotta }),
-      distant: new THREE.MeshLambertMaterial({ color: 0xe6d2be }),
-    };
-
     (Object.keys(buckets) as MaterialKind[]).forEach((kind) => {
       const geos = buckets[kind];
       if (geos.length === 0) return;
       const merged = mergeGeometries(geos, false);
       for (const g of geos) g.dispose();
       if (merged) {
-        const mesh = new THREE.Mesh(merged, materials[kind]);
+        const mesh = new THREE.Mesh(merged, this.materials[kind]);
         mesh.matrixAutoUpdate = false;
         mesh.updateMatrix();
-        this.scene.add(mesh);
+        this.levelRoot.add(mesh);
       }
     });
 
-    // Светящиеся бирюзовые кольца (лёгкий MeshBasicMaterial + простая геометрия)
-    const ringGeo = new THREE.TorusGeometry(2.05, 0.16, 7, 18);
+    // Бирюзовые кольца обновления
     for (const rg of level.rings) {
       const mat = new THREE.MeshBasicMaterial({
         color: 0x26e5da,
         transparent: true,
         opacity: 0.94,
       });
-      const mesh = new THREE.Mesh(ringGeo, mat);
+      const mesh = new THREE.Mesh(this.ringGeo, mat);
       mesh.position.set(rg.x, rg.y, rg.z);
       mesh.rotation.y = rg.rotY;
-      this.scene.add(mesh);
+      this.levelRoot.add(mesh);
       this.ringMeshes.push(mesh);
     }
+
+    // Золотые кольца-чекпоинты трассы
+    for (const cp of level.checkpoints) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xf5b841,
+        transparent: true,
+        opacity: 0.85,
+      });
+      const mesh = new THREE.Mesh(this.cpGeo, mat);
+      mesh.position.set(cp.x, cp.y, cp.z);
+      mesh.rotation.y = cp.rotY;
+      this.levelRoot.add(mesh);
+      this.checkpointMeshes.push(mesh);
+    }
+
+    // Финишный портал + высокий световой маяк (виден прямо со старта)
+    if (level.finishGate) {
+      const fg = level.finishGate;
+      const curtainGeo = new THREE.PlaneGeometry(fg.width - 1.2, fg.height);
+      const curtainMat = new THREE.MeshBasicMaterial({
+        color: 0x28efe2,
+        transparent: true,
+        opacity: 0.28,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const curtain = new THREE.Mesh(curtainGeo, curtainMat);
+      curtain.position.set(fg.x, fg.y + fg.height * 0.5, fg.z);
+      this.levelRoot.add(curtain);
+      this.finishCurtain = curtain;
+
+      const beaconGeo = new THREE.CylinderGeometry(0.45, 1.3, 120, 8, 1, true);
+      const beaconMat = new THREE.MeshBasicMaterial({
+        color: 0xf7c552,
+        transparent: true,
+        opacity: 0.22,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const beacon = new THREE.Mesh(beaconGeo, beaconMat);
+      beacon.position.set(fg.x, fg.y + 62, fg.z);
+      this.levelRoot.add(beacon);
+    }
+  }
+
+  private buildGhostAvatar(): { group: THREE.Group; halo: THREE.Mesh } {
+    const group = new THREE.Group();
+    const bodyMat = new THREE.MeshBasicMaterial({
+      color: 0x24ede2,
+      transparent: true,
+      opacity: 0.44,
+      depthWrite: false,
+    });
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: 0xf7c85c,
+      transparent: true,
+      opacity: 0.68,
+      depthWrite: false,
+    });
+
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.18, 1.15, 8), bodyMat);
+    torso.position.y = 0.78;
+    group.add(torso);
+
+    const head = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), coreMat);
+    head.position.y = 1.62;
+    group.add(head);
+
+    const halo = new THREE.Mesh(new THREE.TorusGeometry(0.48, 0.045, 6, 16), coreMat);
+    halo.rotation.x = Math.PI * 0.5;
+    halo.position.y = 0.22;
+    group.add(halo);
+
+    return { group, halo };
   }
 
   private buildClimbingArms(): { group: THREE.Group; left: THREE.Group; right: THREE.Group } {
@@ -323,14 +441,21 @@ export class GameRenderer {
     this.renderer.setSize(w, h, false);
   }
 
-  public render(player: PlayerState, level: LevelData, tSec: number, dt: number): void {
-    // Одна текстура на все стены и одна на ускорители — 2 присваивания вместо 20
+  public render(
+    player: PlayerState,
+    level: LevelData,
+    tSec: number,
+    dt: number,
+    nextCheckpoint = 0,
+    ghostSample: GhostSample | null = null,
+  ): void {
     this.textures.wallrun.offset.x = (this.textures.wallrun.offset.x - dt * 0.55) % 1;
     this.textures.boost.offset.y = (this.textures.boost.offset.y - dt * 0.85) % 1;
 
     for (let i = 0; i < level.rings.length; i++) {
       const rg = level.rings[i];
       const mesh = this.ringMeshes[i];
+      if (!mesh) continue;
       const ready = rg.cooldown <= 0;
       mesh.position.y = rg.y + Math.sin(tSec * 2.4 + i) * 0.22;
       mesh.rotation.y = rg.rotY + Math.sin(tSec * 0.9 + i) * 0.16;
@@ -338,6 +463,46 @@ export class GameRenderer {
       const targetScale = ready ? 1.0 : 0.45;
       mesh.scale.setScalar(mesh.scale.x + (targetScale - mesh.scale.x) * Math.min(1, 10 * dt));
       (mesh.material as THREE.MeshBasicMaterial).opacity = ready ? 0.94 : 0.22;
+    }
+
+    for (let i = 0; i < level.checkpoints.length; i++) {
+      const mesh = this.checkpointMeshes[i];
+      if (!mesh) continue;
+      const mat = mesh.material as THREE.MeshBasicMaterial;
+      const isNext = i === nextCheckpoint;
+      const passed = i < nextCheckpoint;
+      mesh.rotation.z = tSec * (isNext ? 0.8 : 0.25);
+      const pulse = isNext ? 1.0 + Math.sin(tSec * 4.5) * 0.05 : passed ? 0.82 : 0.94;
+      mesh.scale.setScalar(pulse);
+      if (isNext) {
+        mat.color.setHex(0xf7b938);
+        mat.opacity = 0.95;
+      } else if (passed) {
+        mat.color.setHex(0x24d6c8);
+        mat.opacity = 0.24;
+      } else {
+        mat.color.setHex(0xe8c488);
+        mat.opacity = 0.45;
+      }
+    }
+
+    if (this.finishCurtain) {
+      const mat = this.finishCurtain.material as THREE.MeshBasicMaterial;
+      const unlocked = nextCheckpoint >= level.checkpoints.length;
+      mat.opacity = unlocked ? 0.34 + Math.sin(tSec * 4.0) * 0.08 : 0.14;
+      mat.color.setHex(unlocked ? 0x26f0e2 : 0xf5b841);
+    }
+
+    // 3D-призрак лучшего забега
+    if (ghostSample) {
+      const distToPlayer = Math.hypot(ghostSample.x - player.x, ghostSample.z - player.z);
+      // Скрываем, если призрак прямо внутри камеры (< 1.1 м), чтобы не мешал обзору на старте
+      this.ghostGroup.visible = distToPlayer > 1.1;
+      this.ghostGroup.position.set(ghostSample.x, ghostSample.y, ghostSample.z);
+      this.ghostGroup.rotation.y = ghostSample.yaw;
+      this.ghostHalo.rotation.z = tSec * 3.0;
+    } else {
+      this.ghostGroup.visible = false;
     }
 
     if (player.mantle.active) {

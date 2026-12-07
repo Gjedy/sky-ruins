@@ -1,5 +1,8 @@
 export type MaterialKind = 'marble' | 'wallrun' | 'boost' | 'terracotta' | 'distant';
 
+export type GameMode = 'speedrun' | 'sandbox';
+export type MedalTier = 'ace' | 'gold' | 'silver' | 'bronze' | 'none';
+
 export interface BoxDef {
   x0: number;
   x1: number;
@@ -45,12 +48,43 @@ export interface RingDef {
   collectedOnce: boolean;
 }
 
+export interface CheckpointDef {
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  radius: number;
+  label: string;
+}
+
+export interface FinishGateDef {
+  x: number;
+  y: number;
+  z: number;
+  width: number;
+  height: number;
+}
+
+export interface MedalThresholds {
+  ace: number;
+  gold: number;
+  silver: number;
+  bronze: number;
+}
+
 export interface LevelData {
+  id: string;
+  name: string;
+  mode: GameMode;
   spawn: { x: number; y: number; z: number; yaw: number; pitch: number };
+  fallY: number;
   boxes: BoxDef[];
   ramps: RampDef[];
   pads: PadDef[];
   rings: RingDef[];
+  checkpoints: CheckpointDef[];
+  finishGate: FinishGateDef | null;
+  medals: MedalThresholds | null;
 }
 
 export interface MantleState {
@@ -86,12 +120,16 @@ export interface PlayerState {
   coyoteTimer: number;
   jumpBuffer: number;
   bhopWindow: number;
+  bhopFlashTimer: number;
   isSliding: boolean;
   slideBoostCd: number;
   isWallRunning: boolean;
   wallNormal: { x: number; z: number };
   wallSide: number;
   wallTimer: number;
+  wallSpeedRatio: number;
+  currentWallId: number;
+  lastWallId: number;
   lastWallNx: number;
   lastWallNz: number;
   sameWallCd: number;
@@ -124,9 +162,24 @@ export interface MovementInput {
   lookDown?: boolean;
 }
 
+export interface GhostFrame {
+  t: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+}
+
+export interface BestRunRecord {
+  time: number;
+  splits: number[];
+  ghost: GhostFrame[];
+}
+
 export type PhysicsEvent =
   | { type: 'step'; wall: boolean; x: number; y: number; z: number }
   | { type: 'jump'; combo: number; accent: boolean; x: number; y: number; z: number }
+  | { type: 'bhop'; speed: number; x: number; y: number; z: number }
   | { type: 'dash'; x: number; y: number; z: number }
   | { type: 'grab'; x: number; y: number; z: number }
   | { type: 'climbFinish'; x: number; y: number; z: number }

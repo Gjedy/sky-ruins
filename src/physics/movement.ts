@@ -4,6 +4,9 @@ export const PLAYER_RADIUS = 0.42;
 export const STAND_HEIGHT = 1.85;
 export const SLIDE_HEIGHT = 1.02;
 
+export const WALL_MIN_ATTACH_SPEED = 8.0;
+export const WALL_MIN_HOLD_SPEED = 7.2;
+
 export function createPlayerState(level: LevelData): PlayerState {
   return {
     x: level.spawn.x,
@@ -23,12 +26,16 @@ export function createPlayerState(level: LevelData): PlayerState {
     coyoteTimer: 0,
     jumpBuffer: 0,
     bhopWindow: 0,
+    bhopFlashTimer: 0,
     isSliding: false,
     slideBoostCd: 0,
     isWallRunning: false,
     wallNormal: { x: 0, z: 0 },
     wallSide: 0,
     wallTimer: 0,
+    wallSpeedRatio: 0,
+    currentWallId: -1,
+    lastWallId: -1,
     lastWallNx: 0,
     lastWallNz: 0,
     sameWallCd: 0,
@@ -79,6 +86,10 @@ export function resetPlayer(player: PlayerState, level: LevelData): void {
   player.onRamp = false;
   player.isSliding = false;
   player.isWallRunning = false;
+  player.wallTimer = 0;
+  player.wallSpeedRatio = 0;
+  player.currentWallId = -1;
+  player.lastWallId = -1;
   player.dashReady = true;
   player.dashTimer = 0;
   player.doubleJumpReady = true;
@@ -92,6 +103,8 @@ export function resetPlayer(player: PlayerState, level: LevelData): void {
   player.comboTimer = 0;
   player.coyoteTimer = 0;
   player.jumpBuffer = 0;
+  player.bhopWindow = 0;
+  player.bhopFlashTimer = 0;
   player.sameWallCd = 0;
   player.padCd = 0;
   player.stateLabel = 'Покой';
@@ -102,28 +115,58 @@ function addCombo(player: PlayerState, pts = 1): void {
   player.comboTimer = 4.0;
 }
 
-export function triggerDash(player: PlayerState): PhysicsEvent | null {
+/**
+ * Рывок в сторону направления движения (WASD → текущая скорость → вперёд по yaw),
+ * полностью независимо от вертикального угла взгляда (pitch).
+ */
+export function triggerDash(
+  player: PlayerState,
+  input?: Pick<MovementInput, 'forward' | 'strafe'>,
+): PhysicsEvent | null {
   if (!player.dashReady || player.dashTimer > 0 || player.mantle.active) return null;
   player.dashReady = false;
   player.dashTimer = 0.16;
-  player.isWallRunning = false;
-  player.sameWallCd = 0.14;
+  if (player.isWallRunning) {
+    player.lastWallNx = player.wallNormal.x;
+    player.lastWallNz = player.wallNormal.z;
+    player.isWallRunning = false;
+    player.currentWallId = -1;
+    player.sameWallCd = 0.35;
+  }
 
-  const cp = Math.cos(player.pitch);
-  const sp = Math.sin(player.pitch);
   const sy = Math.sin(player.yaw);
   const cy = Math.cos(player.yaw);
-  const dx = -sy * cp;
-  const dy = Math.max(-0.25, Math.min(0.68, sp + 0.1));
-  const dz = -cy * cp;
-  const len = Math.hypot(dx, dy, dz) || 1;
-
   const curSpeed = Math.hypot(player.vx, player.vz);
+
+  let dx = 0;
+  let dz = 0;
+  const fwd = input?.forward ?? 0;
+  const str = input?.strafe ?? 0;
+
+  if (fwd !== 0 || str !== 0) {
+    // Приоритет 1: явное направление клавиш WASD относительно поворота камеры (yaw)
+    dx = -sy * fwd + cy * str;
+    dz = -cy * fwd - sy * str;
+  } else if (curSpeed > 1.0) {
+    // Приоритет 2: текущее горизонтальное направление движения игрока
+    dx = player.vx / curSpeed;
+    dz = player.vz / curSpeed;
+  } else {
+    // Приоритет 3: стоя на месте без WASD — горизонтально вперёд
+    dx = -sy;
+    dz = -cy;
+  }
+
+  const len = Math.hypot(dx, dz) || 1;
+  dx /= len;
+  dz /= len;
+
   const dashSpeed = Math.max(24.5, curSpeed + 7.5);
-  player.vx = (dx / len) * dashSpeed;
-  player.vy = (dy / len) * dashSpeed * 0.72 + 2.2;
-  player.vz = (dz / len) * dashSpeed;
+  player.vx = dx * dashSpeed;
+  player.vz = dz * dashSpeed;
+  player.vy = Math.max(player.vy * 0.2, 2.0);
   player.onGround = false;
+  player.isSliding = false;
   player.fov = Math.min(108, player.fov + 11);
   addCombo(player, 1);
 
@@ -257,6 +300,7 @@ function tryStartMantle(
   player.vy = 0;
   player.vz = 0;
   player.isWallRunning = false;
+  player.currentWallId = -1;
   player.isSliding = false;
   player.dashTimer = 0;
   player.jumpBuffer = 0;
@@ -264,13 +308,24 @@ function tryStartMantle(
   return true;
 }
 
-function findWallRunCandidate(player: PlayerState, boxes: BoxDef[]) {
+interface WallCandidate {
+  wallId: number;
+  nx: number;
+  nz: number;
+  side: number;
+  alongSpeed: number;
+  tx: number;
+  tz: number;
+  score: number;
+}
+
+function findWallRunCandidate(player: PlayerState, boxes: BoxDef[]): WallCandidate | null {
   const sy = Math.sin(player.yaw);
   const cy = Math.cos(player.yaw);
   const rightX = cy;
   const rightZ = -sy;
   const probe = PLAYER_RADIUS + 0.52;
-  let best: { nx: number; nz: number; side: number; score: number } | null = null;
+  let best: WallCandidate | null = null;
 
   for (let i = 0; i < boxes.length; i++) {
     const b = boxes[i];
@@ -281,24 +336,28 @@ function findWallRunCandidate(player: PlayerState, boxes: BoxDef[]) {
 
     const sides = [
       {
+        sideIdx: 0,
         nx: -1,
         nz: 0,
         dist: Math.abs(player.x - b.x0),
         inSpan: player.z > b.z0 - 0.15 && player.z < b.z1 + 0.15 && player.x < b.x0 + 0.25,
       },
       {
+        sideIdx: 1,
         nx: 1,
         nz: 0,
         dist: Math.abs(player.x - b.x1),
         inSpan: player.z > b.z0 - 0.15 && player.z < b.z1 + 0.15 && player.x > b.x1 - 0.25,
       },
       {
+        sideIdx: 2,
         nx: 0,
         nz: -1,
         dist: Math.abs(player.z - b.z0),
         inSpan: player.x > b.x0 - 0.15 && player.x < b.x1 + 0.15 && player.z < b.z0 + 0.25,
       },
       {
+        sideIdx: 3,
         nx: 0,
         nz: 1,
         dist: Math.abs(player.z - b.z1),
@@ -308,18 +367,36 @@ function findWallRunCandidate(player: PlayerState, boxes: BoxDef[]) {
 
     for (const s of sides) {
       if (!s.inSpan || s.dist > probe) continue;
+      const wallId = i * 4 + s.sideIdx;
       if (
         player.sameWallCd > 0 &&
-        Math.abs(s.nx - player.lastWallNx) < 0.1 &&
-        Math.abs(s.nz - player.lastWallNz) < 0.1
+        (wallId === player.lastWallId ||
+          (Math.abs(s.nx - player.lastWallNx) < 0.1 && Math.abs(s.nz - player.lastWallNz) < 0.1))
       ) {
         continue;
       }
       const sideDot = -(s.nx * rightX + s.nz * rightZ);
       if (Math.abs(sideDot) < 0.35) continue;
+
+      let tx = -s.nz;
+      let tz = s.nx;
+      if (tx * -sy + tz * -cy < 0) {
+        tx = -tx;
+        tz = -tz;
+      }
+      const alongSpeed = player.vx * tx + player.vz * tz;
       const score = (b.wallRun ? 2 : 0) - s.dist;
       if (!best || score > best.score) {
-        best = { nx: s.nx, nz: s.nz, side: sideDot > 0 ? 1 : -1, score };
+        best = {
+          wallId,
+          nx: s.nx,
+          nz: s.nz,
+          side: sideDot > 0 ? 1 : -1,
+          alongSpeed,
+          tx,
+          tz,
+          score,
+        };
       }
     }
   }
@@ -337,6 +414,7 @@ export function stepPhysics(
   if (player.coyoteTimer > 0) player.coyoteTimer -= dt;
   if (player.jumpBuffer > 0) player.jumpBuffer -= dt;
   if (player.bhopWindow > 0) player.bhopWindow -= dt;
+  if (player.bhopFlashTimer > 0) player.bhopFlashTimer -= dt;
   if (player.slideBoostCd > 0) player.slideBoostCd -= dt;
   if (player.sameWallCd > 0) player.sameWallCd -= dt;
   if (player.dashTimer > 0) player.dashTimer -= dt;
@@ -369,8 +447,10 @@ export function stepPhysics(
       player.mantleCd = 0.28;
       player.mantlePitch = 0;
       player.mantleYOffset = 0;
+      // Физический толчок от твёрдого уступа обновляет оба заряда и сбрасывает историю стены
       player.dashReady = true;
       player.doubleJumpReady = true;
+      player.lastWallId = -1;
       if (t >= 0.68) {
         player.x = m.targetX;
         player.y = m.targetY + 0.05;
@@ -440,6 +520,7 @@ export function stepPhysics(
       player.coyoteTimer = 0.14;
       player.dashReady = true;
       player.doubleJumpReady = true;
+      player.lastWallId = -1;
       player.mantleCd = 0.22;
       player.mantleYOffset = 0;
       player.mantlePitch = 0;
@@ -492,26 +573,48 @@ export function stepPhysics(
     }
   }
 
-  // Бег по стене (Wall-Run)
-  if (!player.onGround && player.dashTimer <= 0 && player.vy > -15) {
+  // Бег по стене (Wall-Run) — строго зависит от скорости вдоль стены!
+  if (!player.onGround && player.dashTimer <= 0 && player.vy > -16) {
     const cand = findWallRunCandidate(player, level.boxes);
-    if (cand && (fwd > 0 || horizSpeed > 9.0)) {
+    const minNeeded = player.isWallRunning ? WALL_MIN_HOLD_SPEED : WALL_MIN_ATTACH_SPEED;
+
+    if (cand && cand.alongSpeed >= minNeeded) {
       if (!player.isWallRunning) {
+        const isNewWall = cand.wallId !== player.lastWallId;
         player.isWallRunning = true;
-        player.wallTimer = 2.3;
-        player.dashReady = true;
-        player.doubleJumpReady = true;
-        player.vy = Math.max(player.vy * 0.35, 2.2);
-        addCombo(player, 1);
+        player.currentWallId = cand.wallId;
+        // Длительность бега зависит от скорости входа (1.0..1.75 с)
+        player.wallTimer = Math.min(1.75, 0.85 + (cand.alongSpeed - WALL_MIN_ATTACH_SPEED) * 0.045);
+
+        // Экономика ресурсов: НОВАЯ стена восстанавливает только двойной прыжок, НЕ рывок!
+        // Повторное касание той же стены до земли/кольца/другой стены не сбрасывает ничего.
+        if (isNewWall) {
+          player.doubleJumpReady = true;
+          player.lastWallId = cand.wallId;
+          addCombo(player, 1);
+        }
+
+        // Лёгкая стабилизация падения пропорционально скорости входа
+        const lift = Math.min(2.6, Math.max(0.4, (cand.alongSpeed - WALL_MIN_ATTACH_SPEED) * 0.22));
+        player.vy = Math.max(player.vy * 0.35, lift);
       }
       player.wallNormal.x = cand.nx;
       player.wallNormal.z = cand.nz;
       player.wallSide = cand.side;
     } else {
+      if (player.isWallRunning) {
+        player.lastWallNx = player.wallNormal.x;
+        player.lastWallNz = player.wallNormal.z;
+        player.sameWallCd = 0.55;
+      }
       player.isWallRunning = false;
+      player.currentWallId = -1;
+      player.wallSpeedRatio = 0;
     }
   } else {
     player.isWallRunning = false;
+    player.currentWallId = -1;
+    player.wallSpeedRatio = 0;
   }
 
   // Прыжок / Отскок от стены / Двойной прыжок
@@ -521,14 +624,16 @@ export function stepPhysics(
       const nz = player.wallNormal.z;
       player.lastWallNx = nx;
       player.lastWallNz = nz;
-      player.sameWallCd = 0.28;
+      player.sameWallCd = 0.48;
       player.isWallRunning = false;
+      player.currentWallId = -1;
+      player.wallSpeedRatio = 0;
       player.jumpBuffer = 0;
       player.airJumpLock = 0.1;
 
-      player.vx += nx * 10.6 - sy * 4.2;
-      player.vz += nz * 10.6 - cy * 4.2;
-      player.vy = 10.6;
+      player.vx += nx * 10.4 - sy * 4.2;
+      player.vz += nz * 10.4 - cy * 4.2;
+      player.vy = 10.4;
       addCombo(player, 1);
       events.push({
         type: 'jump',
@@ -540,6 +645,7 @@ export function stepPhysics(
       });
     } else if (player.onGround || player.coyoteTimer > 0) {
       const wasSlide = player.isSliding;
+      const isCleanBhop = !wasSlide && player.bhopWindow > 0 && horizSpeed > 12.5;
       player.onGround = false;
       player.coyoteTimer = 0;
       player.jumpBuffer = 0;
@@ -553,13 +659,15 @@ export function stepPhysics(
           player.vz += (player.vz / spd) * 2.2;
         }
         addCombo(player, 1);
-      } else if (player.bhopWindow > 0 && horizSpeed > 12.5) {
+      } else if (isCleanBhop) {
+        player.bhopFlashTimer = 0.45;
         addCombo(player, 1);
+        events.push({ type: 'bhop', speed: horizSpeed, x: player.x, y: player.y, z: player.z });
       }
       events.push({
         type: 'jump',
         combo: player.combo,
-        accent: false,
+        accent: isCleanBhop,
         x: player.x,
         y: player.y,
         z: player.z,
@@ -594,7 +702,7 @@ export function stepPhysics(
 
   // Ускорение и гравитация
   if (player.dashTimer > 0) {
-    player.vy -= 4.5 * dt;
+    player.vy -= 4.2 * dt;
   } else if (player.isWallRunning) {
     player.wallTimer -= dt;
     const nx = player.wallNormal.x;
@@ -610,17 +718,32 @@ export function stepPhysics(
       tx = -tx;
       tz = -tz;
     }
-    const along = player.vx * tx + player.vz * tz;
-    const targetWallSpd = Math.max(16.5, along + 3.0 * dt);
-    const curWallSpd = along + (targetWallSpd - along) * Math.min(1, 10 * dt);
-    player.vx = tx * curWallSpd - nx * 1.4;
-    player.vz = tz * curWallSpd - nz * 1.4;
-    player.vy -= 3.8 * dt;
-    if (player.wallTimer <= 0) {
+
+    // Скорость вдоль стены постепенно падает — без разгона персонаж теряет сцепление и падает!
+    let along = player.vx * tx + player.vz * tz;
+    const wallDrag = fwd > 0 ? 3.2 : 7.4;
+    along = Math.max(0, along - wallDrag * dt);
+
+    const speedRatio = Math.max(0, Math.min(1, (along - WALL_MIN_HOLD_SPEED) / 14.0));
+    player.wallSpeedRatio = speedRatio;
+
+    if (along < WALL_MIN_HOLD_SPEED || player.wallTimer <= 0) {
+      // Потеря сцепления — срыв со стены с нормальной гравитацией
       player.isWallRunning = false;
+      player.currentWallId = -1;
+      player.wallSpeedRatio = 0;
       player.lastWallNx = nx;
       player.lastWallNz = nz;
-      player.sameWallCd = 0.35;
+      player.sameWallCd = 0.55;
+      player.vx = tx * along + nx * 1.2;
+      player.vz = tz * along + nz * 1.2;
+      player.vy -= 24.5 * dt;
+    } else {
+      player.vx = tx * along - nx * 1.4;
+      player.vz = tz * along - nz * 1.4;
+      // Чем выше скорость вдоль стены, тем слабее тянет вниз; при падении скорости гравитация нарастает
+      const wallGrav = 15.5 - speedRatio * 12.2;
+      player.vy -= wallGrav * dt;
     }
   } else if (player.onGround) {
     if (player.isSliding) {
@@ -805,6 +928,7 @@ export function stepPhysics(
     player.coyoteTimer = 0.14;
     player.dashReady = true;
     player.doubleJumpReady = true;
+    player.lastWallId = -1;
     if (!wasOnGround) {
       player.bhopWindow = 0.16;
       player.landDip = Math.min(0.24, Math.abs(prevVy) * 0.012);
@@ -812,7 +936,7 @@ export function stepPhysics(
     }
   }
 
-  // Трамплины
+  // Трамплины (твёрдая опора → сбрасывают оба заряда и историю стены)
   if (player.padCd <= 0) {
     for (let i = 0; i < level.pads.length; i++) {
       const p = level.pads[i];
@@ -828,6 +952,7 @@ export function stepPhysics(
         player.isSliding = false;
         player.dashReady = true;
         player.doubleJumpReady = true;
+        player.lastWallId = -1;
         player.padCd = 0.35;
         addCombo(player, 1);
         events.push({ type: 'pad', x: p.x, y: p.y + 0.3, z: p.z });
@@ -836,7 +961,7 @@ export function stepPhysics(
     }
   }
 
-  // Кольца обновления рывка и двойного прыжка
+  // Бирюзовые кольца обновления (воздушная цель → сбрасывает ОБА заряда и историю стены!)
   for (let i = 0; i < level.rings.length; i++) {
     const rg = level.rings[i];
     if (rg.cooldown > 0) {
@@ -848,6 +973,7 @@ export function stepPhysics(
       rg.cooldown = 4.5;
       player.dashReady = true;
       player.doubleJumpReady = true;
+      player.lastWallId = -1;
       const spd = Math.hypot(player.vx, player.vz);
       if (spd > 1) {
         player.vx += (player.vx / spd) * 6.0;
@@ -876,7 +1002,7 @@ export function stepPhysics(
   }
 
   // Падение в бездну
-  if (player.y < -28) {
+  if (player.y < level.fallY) {
     resetPlayer(player, level);
     events.push({ type: 'respawn' });
     return events;
@@ -900,6 +1026,7 @@ export function stepPhysics(
   player.fov += (targetFov - player.fov) * Math.min(1, 8 * dt);
 
   if (player.dashTimer > 0) player.stateLabel = 'Воздушный рывок';
+  else if (player.bhopFlashTimer > 0.15) player.stateLabel = 'Идеальный B-hop!';
   else if (player.doubleJumpLabelTimer > 0) player.stateLabel = 'Двойной прыжок';
   else if (player.isWallRunning) player.stateLabel = 'Бег по стене';
   else if (player.isSliding && player.onRamp) player.stateLabel = 'Разгон со склона';
