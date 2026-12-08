@@ -232,4 +232,37 @@ describe('Sky Ruins movement physics', () => {
     expect(events.some((e) => e.type === 'superglide')).toBe(true);
     expect(Math.hypot(player.vx, player.vz)).toBeGreaterThan(20);
   });
+
+  it('gives responsive mid-air control: low-speed accel, high-speed curve steering, and air braking', () => {
+    const level = createSkyRuinsLevel();
+
+    // 1. Jumping from standstill and holding W accelerates past 6.5 m/s in 0.3s (still below 8 m/s wall-run minimum)
+    const pLow = createPlayerState(level);
+    pLow.y = 8;
+    pLow.vy = 6;
+    pLow.onGround = false;
+    advance(36, pLow, level, idleInput({ forward: 1 }));
+    expect(Math.abs(pLow.vz)).toBeGreaterThan(6.5);
+    expect(Math.abs(pLow.vz)).toBeLessThan(8.0);
+
+    // 2. Flying fast North (-Z) and holding D curves rightward while preserving/gaining speed
+    const pCurve = createPlayerState(level);
+    pCurve.y = 12;
+    pCurve.vy = 6;
+    pCurve.vz = -20;
+    pCurve.vx = 0;
+    pCurve.onGround = false;
+    advance(42, pCurve, level, idleInput({ strafe: 1 }));
+    expect(pCurve.vx).toBeGreaterThan(10);
+    expect(Math.hypot(pCurve.vx, pCurve.vz)).toBeGreaterThanOrEqual(20);
+
+    // 3. Flying North and holding S air-brakes meaningfully to catch landings
+    const pBrake = createPlayerState(level);
+    pBrake.y = 12;
+    pBrake.vy = 6;
+    pBrake.vz = -18;
+    pBrake.onGround = false;
+    advance(42, pBrake, level, idleInput({ forward: -1 }));
+    expect(Math.abs(pBrake.vz)).toBeLessThan(11);
+  });
 });

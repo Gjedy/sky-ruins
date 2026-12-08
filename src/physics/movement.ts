@@ -778,14 +778,46 @@ export function stepPhysics(
     }
     player.vy = Math.min(player.vy, 0);
   } else {
-    // Air-Strafe (Quake/Source)
+    // Управляемый полёт: отзывчивый контроль на малых скоростях, руление с сохранением
+    // импульса, воздушное торможение (S) и прирост скорости от виражей (Air-Strafe)
     if (wLen > 0) {
+      const spd = Math.hypot(player.vx, player.vz);
       const curProj = player.vx * wx + player.vz * wz;
-      const addSpd = 3.4 - curProj;
-      if (addSpd > 0) {
-        const accel = Math.min(addSpd, 58.0 * dt);
-        player.vx += wx * accel;
-        player.vz += wz * accel;
+
+      if (spd < 7.5) {
+        const addSpd = 7.5 - curProj;
+        if (addSpd > 0) {
+          const accel = Math.min(addSpd, 26.0 * dt);
+          player.vx += wx * accel;
+          player.vz += wz * accel;
+        }
+      } else {
+        const dirX = player.vx / spd;
+        const dirZ = player.vz / spd;
+        const dot = dirX * wx + dirZ * wz;
+
+        if (dot < -0.25) {
+          // Воздушное торможение против инерции, чтобы точно ловить платформы и уступы
+          const brake = Math.min(spd, 26.0 * dt);
+          player.vx += wx * brake;
+          player.vz += wz * brake;
+        } else {
+          // Руление вектором скорости в сторону WASD без потери разгона
+          const steerBlend = Math.min(1, 3.0 * dt);
+          const nx = dirX + (wx - dirX) * steerBlend;
+          const nz = dirZ + (wz - dirZ) * steerBlend;
+          const nLen = Math.hypot(nx, nz) || 1;
+
+          // При боковом вираже (Air-Strafe) даём плавный прирост скорости
+          let gain = 0;
+          if (dot > -0.15 && dot < 0.65) {
+            const alignment = 1 - Math.abs(dot - 0.15) / 0.8;
+            gain = Math.max(0, alignment) * 4.0 * dt;
+          }
+          const newSpd = spd + gain;
+          player.vx = (nx / nLen) * newSpd;
+          player.vz = (nz / nLen) * newSpd;
+        }
       }
     }
     const grav = crouchHeld ? 36.0 : 24.5;
